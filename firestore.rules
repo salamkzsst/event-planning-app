@@ -1,0 +1,797 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================
+    // Helper Functions
+    // =========================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return signedIn()
+        && request.auth.uid == userId;
+    }
+
+    function validUserType(type) {
+      return type in ['customer', 'vendor'];
+    }
+
+    // Verified phone number from Firebase Auth.
+    function verifiedPhone() {
+      return request.auth.token.get(
+        'phone_number',
+        ''
+      );
+    }
+
+    // Validate phone number when creating a profile.
+    function validPhoneOnCreate() {
+      return request.resource.data.phone is string
+        && request.resource.data.phone == verifiedPhone();
+    }
+
+    // Preserve legacy phone numbers when other
+    // profile fields are updated.
+    function validPhoneOnUpdate() {
+      return !request.resource.data
+        .diff(resource.data)
+        .affectedKeys()
+        .hasAny(['phone'])
+        || (
+          request.resource.data.phone is string
+          && request.resource.data.phone == verifiedPhone()
+        );
+    }
+
+    function isRegisteredVendor() {
+      return signedIn()
+        && exists(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.userType == 'vendor';
+    }
+
+    function ownsVendor(vendorId) {
+      return signedIn()
+        && vendorId is string
+        && exists(
+          /databases/$(database)/documents/vendors/$(vendorId)
+        )
+        && get(
+          /databases/$(database)/documents/vendors/$(vendorId)
+        ).data.userId == request.auth.uid;
+    }
+
+    function chatPath(chatId) {
+      return /databases/$(database)/documents/chats/$(chatId);
+    }
+
+    function isChatParticipant(chatId) {
+      return signedIn()
+        && exists(chatPath(chatId))
+        && request.auth.uid in
+           get(chatPath(chatId)).data.participantIds;
+    }
+
+    // =========================================
+    // Users
+    // =========================================
+
+    match /users/{userId} {
+
+      allow get: if isOwner(userId);
+
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && request.resource.data.id == userId
+        && validUserType(
+          request.resource.data.userType
+        )
+        && validPhoneOnCreate();
+
+      allow update: if isOwner(userId)
+        && request.resource.data.id ==
+           resource.data.id
+        && request.resource.data.userType ==
+           resource.data.userType
+        && request.resource.data.createdAt ==
+           resource.data.createdAt
+        && validPhoneOnUpdate();
+
+      allow delete: if false;
+    }
+
+    // =========================================
+    // Vendors
+    // =========================================
+
+    match /vendors/{vendorId} {
+
+      allow get, list: if signedIn();
+
+      allow create: if isOwner(vendorId)
+        && request.resource.data.userId ==
+           request.auth.uid
+        && request.resource.data.rating == 0
+        && getAfter(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.userType == 'vendor';
+
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId ==
+           resource.data.userId
+        && request.resource.data.rating ==
+           resource.data.rating
+        && request.resource.data.createdAt ==
+           resource.data.createdAt;
+
+      allow delete: if false;
+    }
+
+    // =========================================
+    // Services
+    // =========================================
+
+    match /services/{serviceId} {
+
+
+      function validDepositSettings() {
+        let enabled =
+          request.resource.data.get('depositEnabled', false);
+
+        let percentage =
+          request.resource.data.get('depositPercentage', 0);
+
+        return enabled is bool
+          && percentage is int
+          && (
+            (
+              enabled == false
+              && percentage == 0
+            )
+            ||
+            (
+              enabled == true
+              && percentage >= 1
+              && percentage <= 99
+              && request.resource.data.price > 0
+            )
+          );
+      }
+
+      function ownsService() {
+        return signedIn()
+          && resource.data.get(
+            'vendorId',
+            resource.data.get('providerId', '')
+          ) == request.auth.uid;
+      }
+
+      allow get, list: if signedIn();
+
+      allow create: if isRegisteredVendor()
+        && request.resource.data.vendorId ==
+           request.auth.uid
+        && request.resource.data.providerId ==
+           request.auth.uid
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0
+        && request.resource.data.price <= 10000000
+        && validDepositSettings();
+
+      allow update: if isRegisteredVendor()
+        && ownsService()
+        && request.resource.data.vendorId ==
+           request.auth.uid
+        && request.resource.data.providerId ==
+           request.auth.uid
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0
+        && request.resource.data.price <= 10000000
+        && validDepositSettings()
+        && request.resource.data.createdAt ==
+           resource.data.createdAt;
+
+      allow delete: if false;
+    }
+
+    // =========================================
+    // Favorites
+    // =========================================
+
+    match /favorites/{favoriteId} {
+
+      function isFavoriteOwner() {
+        return signedIn()
+          && resource.data.userId ==
+             request.auth.uid;
+      }
+
+      function validFavoriteData() {
+        return signedIn()
+          && request.resource.data.keys().hasAll([
+            'userId',
+            'itemId',
+            'itemType',
+            'createdAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'userId',
+            'itemId',
+            'itemType',
+            'createdAt'
+          ])
+          && request.resource.data.userId ==
+             request.auth.uid
+          && request.resource.data.itemId is string
+          && request.resource.data.itemId.size() > 0
+          && request.resource.data.itemType == 'service'
+          && request.resource.data.createdAt is timestamp
+          && favoriteId ==
+             request.auth.uid + '_' +
+             request.resource.data.itemId
+          && exists(
+            /databases/$(database)/documents/services/$(request.resource.data.itemId)
+          );
+      }
+
+      allow get: if signedIn()
+        && (
+          (
+            resource == null
+            && favoriteId.matches(
+              '^' + request.auth.uid + '_.+$'
+            )
+          )
+          || isFavoriteOwner()
+        );
+
+      allow list: if isFavoriteOwner();
+
+      allow create: if validFavoriteData();
+
+      allow update: if isFavoriteOwner()
+        && validFavoriteData()
+        && request.resource.data.userId ==
+           resource.data.userId
+        && request.resource.data.itemId ==
+           resource.data.itemId
+        && request.resource.data.itemType ==
+           resource.data.itemType;
+
+      allow delete: if isFavoriteOwner();
+    }
+
+    // =========================================
+    // Events
+    // =========================================
+
+    match /events/{eventId} {
+
+      function isEventOwner() {
+        return signedIn()
+          && resource.data.userId == request.auth.uid;
+      }
+
+      function validEventData() {
+        return request.resource.data.keys().hasAll([
+          'userId',
+          'name',
+          'eventType',
+          'date',
+          'location',
+          'budget',
+          'guestCount',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'userId',
+          'name',
+          'eventType',
+          'date',
+          'location',
+          'budget',
+          'guestCount',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.userId is string
+        && request.resource.data.name is string
+        && request.resource.data.eventType is string
+        && request.resource.data.date is timestamp
+        && request.resource.data.location is string
+        && request.resource.data.budget is number
+        && request.resource.data.budget >= 0
+        && request.resource.data.guestCount is int
+        && request.resource.data.guestCount >= 0
+        && request.resource.data.status is string
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+      }
+
+      allow get, list: if isEventOwner();
+
+      allow create: if signedIn()
+        && validEventData()
+        && request.resource.data.userId ==
+           request.auth.uid;
+
+      allow update: if isEventOwner()
+        && validEventData()
+        && request.resource.data.userId ==
+           resource.data.userId
+        && request.resource.data.createdAt ==
+           resource.data.createdAt;
+
+      allow delete: if isEventOwner();
+    }
+
+    // =========================================
+    // Bookings
+    // =========================================
+
+    match /bookings/{bookingId} {
+
+      function isBookingCustomer() {
+        return signedIn()
+          && resource.data.customerId == request.auth.uid;
+      }
+
+      function isBookingVendor() {
+        return isRegisteredVendor()
+          && ownsVendor(resource.data.vendorId);
+      }
+
+      function isRegisteredCustomer() {
+        return signedIn()
+          && exists(
+            /databases/$(database)/documents/users/$(request.auth.uid)
+          )
+          && get(
+            /databases/$(database)/documents/users/$(request.auth.uid)
+          ).data.userType == 'customer';
+      }
+
+      function validBookingFields() {
+        let fields = [
+          'customerId',
+          'vendorId',
+          'serviceId',
+          'eventId',
+          'bookingDate',
+          'status',
+          'notes',
+          'totalPrice',
+          'createdAt',
+          'updatedAt',
+          'depositEnabled',
+          'depositPercentage',
+          'paidAmount',
+          'remainingAmount',
+          'paymentStatus'
+        ];
+
+        return request.resource.data.keys().hasAll(fields)
+          && request.resource.data.keys().hasOnly(fields);
+      }
+
+      function validBookingData() {
+        let data = request.resource.data;
+
+        return data.customerId == request.auth.uid
+          && data.vendorId is string
+          && data.vendorId.size() > 0
+          && data.serviceId is string
+          && data.serviceId.size() > 0
+          && data.bookingDate is timestamp
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp
+          && data.status == 'pending'
+          && data.totalPrice is number
+          && data.totalPrice > 0
+          && data.totalPrice <= 10000000
+          && data.depositEnabled is bool
+          && data.depositPercentage is int
+          && data.paidAmount is int
+          && data.paidAmount == 0
+          && data.remainingAmount is int
+          && data.remainingAmount > 0
+          && data.remainingAmount ==
+             math.round(data.totalPrice * 100)
+          && data.paymentStatus == 'unpaid'
+          && (
+            (
+              data.depositEnabled == true
+              && data.depositPercentage >= 1
+              && data.depositPercentage <= 99
+            )
+            ||
+            (
+              data.depositEnabled == false
+              && data.depositPercentage == 0
+            )
+          );
+      }
+
+      function matchesServiceSnapshot() {
+        let data = request.resource.data;
+
+        let serviceData = get(
+          /databases/$(database)/documents/services/$(data.serviceId)
+        ).data;
+
+        return serviceData.vendorId == data.vendorId
+          && serviceData.providerId == data.vendorId
+          && serviceData.isAvailable == true
+          && serviceData.price == data.totalPrice
+          && serviceData.get('depositEnabled', false) ==
+             data.depositEnabled
+          && serviceData.get('depositPercentage', 0) ==
+             data.depositPercentage;
+      }
+
+      function onlyStatusChanged() {
+        return request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly(['status', 'updatedAt'])
+          && request.resource.data.updatedAt is timestamp;
+      }
+
+      function hasFinancialSnapshot() {
+        return resource.data.keys().hasAll([
+          'depositEnabled',
+          'depositPercentage',
+          'paidAmount',
+          'remainingAmount',
+          'paymentStatus'
+        ]);
+      }
+
+      function isUnpaid() {
+        return resource.data.get('paidAmount', -1) == 0
+          && resource.data.get('paymentStatus', '') == 'unpaid';
+      }
+
+      allow get: if isBookingCustomer()
+        || isBookingVendor();
+
+      allow list: if signedIn()
+        && (
+          resource.data.customerId == request.auth.uid
+          ||
+          (
+            isRegisteredVendor()
+            && resource.data.vendorId == request.auth.uid
+          )
+        );
+
+      allow create: if isRegisteredCustomer()
+        && validBookingFields()
+        && validBookingData()
+        && matchesServiceSnapshot();
+
+      allow update: if onlyStatusChanged()
+        && (
+          (
+            isBookingCustomer()
+            && resource.data.status in [
+              'pending',
+              'awaiting_payment'
+            ]
+            && request.resource.data.status == 'cancelled'
+            && (
+              isUnpaid()
+              ||
+              (
+                resource.data.status == 'pending'
+                && !hasFinancialSnapshot()
+              )
+            )
+          )
+          ||
+          (
+            isBookingVendor()
+            && resource.data.status == 'pending'
+            && (
+              request.resource.data.status == 'rejected'
+              ||
+              (
+                request.resource.data.status == 'awaiting_payment'
+                && hasFinancialSnapshot()
+                && isUnpaid()
+              )
+            )
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================
+    // Payments
+    // =========================================
+
+    match /payments/{paymentId} {
+
+      allow get, list: if signedIn()
+        && resource.data.customerId == request.auth.uid;
+
+      allow create, update, delete: if false;
+    }
+
+    // =========================================
+    // Payment Allocations
+    // =========================================
+
+    match /payment_allocations/{allocationId} {
+
+      allow get, list: if signedIn()
+        && (
+          resource.data.customerId == request.auth.uid
+          ||
+          (
+            isRegisteredVendor()
+            && resource.data.vendorId == request.auth.uid
+          )
+        );
+
+      allow create, update, delete: if false;
+    }
+
+    // =========================================
+    // Payment Idempotency
+    // =========================================
+
+    match /payment_idempotency/{requestId} {
+
+      allow read, write: if false;
+    }
+
+    // =========================================
+    // Chats
+    // =========================================
+
+    match /chats/{chatId} {
+
+      function isParticipant() {
+        return signedIn()
+          && request.auth.uid in
+             resource.data.participantIds;
+      }
+
+      function validChatCreate() {
+        return signedIn()
+          && request.resource.data.keys().hasAll([
+            'customerId',
+            'vendorId',
+            'participantIds',
+            'lastMessage',
+            'lastMessageAt',
+            'createdAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'customerId',
+            'vendorId',
+            'participantIds',
+            'lastMessage',
+            'lastMessageAt',
+            'createdAt'
+          ])
+          && request.resource.data.customerId ==
+             request.auth.uid
+          && request.resource.data.vendorId is string
+          && request.resource.data.vendorId !=
+             request.auth.uid
+          && request.resource.data.participantIds ==
+             [
+               request.resource.data.customerId,
+               request.resource.data.vendorId
+             ]
+          && request.resource.data.lastMessage == ''
+          && request.resource.data.lastMessageAt == null
+          && request.resource.data.createdAt is timestamp;
+      }
+
+      allow get: if isParticipant();
+
+      allow list: if isParticipant();
+
+      allow create: if validChatCreate();
+
+      allow update: if isParticipant()
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'lastMessage',
+            'lastMessageAt'
+          ])
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessageAt is timestamp;
+
+      allow delete: if false;
+    }
+
+    // =========================================
+    // Messages
+    // =========================================
+
+    match /messages/{messageId} {
+
+      function validMessageCreate() {
+        return signedIn()
+          && request.resource.data.keys().hasAll([
+            'chatId',
+            'senderId',
+            'receiverId',
+            'content',
+            'messageType',
+            'isRead',
+            'createdAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'chatId',
+            'senderId',
+            'receiverId',
+            'content',
+            'messageType',
+            'isRead',
+            'createdAt'
+          ])
+          && request.resource.data.chatId is string
+          && isChatParticipant(
+            request.resource.data.chatId
+          )
+          && request.resource.data.senderId ==
+             request.auth.uid
+          && request.resource.data.receiverId in
+             get(
+               chatPath(request.resource.data.chatId)
+             ).data.participantIds
+          && request.resource.data.receiverId !=
+             request.auth.uid
+          && request.resource.data.content is string
+          && request.resource.data.content.size() > 0
+          && request.resource.data.content.size() <= 5000
+          && request.resource.data.messageType == 'text'
+          && request.resource.data.isRead == false
+          && request.resource.data.createdAt is timestamp;
+      }
+
+      function isMessageParticipant() {
+        return signedIn()
+          && request.auth.uid in [
+            resource.data.senderId,
+            resource.data.receiverId
+          ]
+          && isChatParticipant(resource.data.chatId);
+      }
+
+      allow get: if isMessageParticipant();
+
+      allow list: if signedIn()
+        && resource.data.chatId is string
+        && isChatParticipant(resource.data.chatId);
+
+      allow create: if validMessageCreate();
+
+      allow update: if signedIn()
+        && resource.data.receiverId ==
+           request.auth.uid
+        && isChatParticipant(resource.data.chatId)
+        && resource.data.isRead == false
+        && request.resource.data.isRead == true
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly(['isRead']);
+
+      allow delete: if false;
+    }
+
+    // =========================================
+    // Notifications
+    // =========================================
+
+    match /notifications/{notificationId} {
+
+      function isNotificationOwner() {
+        return signedIn()
+          && resource.data.userId ==
+             request.auth.uid;
+      }
+
+      allow get, list: if isNotificationOwner();
+
+      allow create: if false;
+
+      allow update: if isNotificationOwner()
+        && resource.data.isRead == false
+        && request.resource.data.isRead == true
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly(['isRead']);
+
+      allow delete: if isNotificationOwner();
+    }
+
+    // =========================================
+    // Reviews
+    // =========================================
+
+    match /reviews/{reviewId} {
+
+      function validReview() {
+        return signedIn()
+          && request.resource.data.keys().hasAll([
+            'id',
+            'bookingId',
+            'customerId',
+            'vendorId',
+            'serviceId',
+            'rating',
+            'comment',
+            'createdAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'bookingId',
+            'customerId',
+            'vendorId',
+            'serviceId',
+            'rating',
+            'comment',
+            'createdAt'
+          ])
+          && request.resource.data.id == reviewId
+          && request.resource.data.bookingId == reviewId
+          && request.resource.data.customerId ==
+             request.auth.uid
+          && request.resource.data.vendorId is string
+          && request.resource.data.serviceId is string
+          && request.resource.data.rating is int
+          && request.resource.data.rating >= 1
+          && request.resource.data.rating <= 5
+          && request.resource.data.comment is string
+          && request.resource.data.comment.size() <= 500
+          && request.resource.data.createdAt is timestamp;
+      }
+
+      function eligibleBooking() {
+        let booking = get(
+          /databases/$(database)/documents/bookings/$(reviewId)
+        ).data;
+
+        return booking.customerId == request.auth.uid
+          && booking.vendorId ==
+             request.resource.data.vendorId
+          && booking.serviceId ==
+             request.resource.data.serviceId
+          && booking.status == 'confirmed'
+          && booking.bookingDate <= request.time;
+      }
+
+      allow get, list: if signedIn();
+
+      allow create: if validReview()
+        && eligibleBooking();
+
+      allow update, delete: if false;
+    }
+  }
+}
+

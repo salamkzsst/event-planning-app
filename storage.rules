@@ -1,0 +1,65 @@
+
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(vendorId) {
+      return signedIn()
+        && request.auth.uid == vendorId;
+    }
+
+    function isVendor() {
+      return signedIn()
+        && firestore.get(
+          /databases/(default)/documents/users/$(request.auth.uid)
+        ).data.userType == 'vendor';
+    }
+
+    function validImage() {
+      return request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches(
+          'image/(jpeg|png|webp)'
+        );
+    }
+
+    // Service Images
+
+    match /services/{vendorId}/{serviceId}/{fileName} {
+
+      allow read: if signedIn();
+
+      allow create, update: if isOwner(vendorId)
+        && isVendor()
+        && validImage();
+
+      allow delete: if isOwner(vendorId)
+        && isVendor();
+    }
+
+    // Vendor Business Profile Images
+
+    match /vendor_profiles/{vendorId}/{fileName} {
+
+      allow read: if signedIn();
+
+      allow create, update: if isOwner(vendorId)
+        && isVendor()
+        && validImage();
+
+      allow delete: if isOwner(vendorId)
+        && isVendor();
+    }
+
+    // Deny all other paths
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

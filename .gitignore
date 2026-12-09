@@ -46,3 +46,123 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# ===== Meeaad Project =====
+
+# Local backups
+*.bak
+*.backup
+*.zip
+/emulator-backup*/
+/test_backup*/
+/Meeaad_Backup*/
+/firestore.before_*.rules
+
+# Firebase emulator
+.firebase/
+firebase-export-*/
+*-debug.log
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+.secret.local
+.runtimeconfig.json
+*serviceAccount*.json
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.jks
+*.keystore
+key.properties
+
+# Application builds
+*.apk
+*.aab
+*.ipa
+
+
+# ===== Meeaad Project =====
+
+# Local backups
+*.bak
+*.backup
+*.zip
+/emulator-backup*/
+/test_backup*/
+/Meeaad_Backup*/
+/firestore.before_*.rules
+
+# Firebase emulator
+.firebase/
+firebase-export-*/
+*-debug.log
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+.secret.local
+.runtimeconfig.json
+*serviceAccount*.json
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.jks
+*.keystore
+key.properties
+
+# Application builds
+*.apk
+*.aab
+*.ipa
+
+
+# ===== Meeaad Project =====
+
+# Local backups
+*.bak
+*.backup
+*.zip
+/emulator-backup*/
+/test_backup*/
+/Meeaad_Backup*/
+/firestore.before_*.rules
+
+# Firebase emulator
+.firebase/
+firebase-export-*/
+*-debug.log
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+.secret.local
+.runtimeconfig.json
+*serviceAccount*.json
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.jks
+*.keystore
+key.properties
+
+# Application builds
+*.apk
+*.aab
+*.ipa
+
