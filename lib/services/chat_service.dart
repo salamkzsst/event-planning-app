@@ -37,18 +37,18 @@ class ChatService {
         throw ArgumentError('Invalid chat participants.');
       }
 
-      final existingChat = await _chatsCollection
-          .where('customerId', isEqualTo: customerId)
-          .where('vendorId', isEqualTo: vendorId)
-          .limit(1)
+      final existingChats = await _chatsCollection
+          .where('participantIds', arrayContains: customerId)
           .get();
 
-      if (existingChat.docs.isNotEmpty) {
-        return existingChat.docs.first.id;
+      for (final doc in existingChats.docs) {
+        final data = doc.data();
+
+        if (data['customerId'] == customerId && data['vendorId'] == vendorId) {
+          return doc.id;
+        }
       }
 
-      // Deterministic ID prevents duplicate chat documents
-      // for the same customer/vendor pair.
       final chatId = 'customer_${customerId}_vendor_$vendorId';
       final chatRef = _chatsCollection.doc(chatId);
 
@@ -62,13 +62,21 @@ class ChatService {
         createdAt: DateTime.now(),
       );
 
-      await _firestore.runTransaction((transaction) async {
-        final existing = await transaction.get(chatRef);
+      try {
+        await chatRef.set(chat.toMap());
+      } on FirebaseException catch (e) {
+        if (e.code != 'permission-denied') rethrow;
 
-        if (!existing.exists) {
-          transaction.set(chatRef, chat.toMap());
+        final existing = await chatRef.get();
+        final data = existing.data();
+
+        if (!existing.exists ||
+            data == null ||
+            data['customerId'] != customerId ||
+            data['vendorId'] != vendorId) {
+          rethrow;
         }
-      });
+      }
 
       return chatId;
     } catch (e) {

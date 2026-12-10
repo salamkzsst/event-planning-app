@@ -23,9 +23,14 @@ Future<void> main() async {
 
   if (useFirebaseEmulators) {
     final String host =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-        ? '10.0.2.2'
-        : '127.0.0.1';
+        const String.fromEnvironment(
+          'FIREBASE_EMULATOR_HOST',
+          defaultValue: '',
+        ).isNotEmpty
+        ? const String.fromEnvironment('FIREBASE_EMULATOR_HOST')
+        : (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
+              ? '10.0.2.2'
+              : '127.0.0.1');
 
     await FirebaseAuth.instance.useAuthEmulator(host, 9099);
 
